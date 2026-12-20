@@ -25,4 +25,6 @@ Drive Doc Viewer に `main.html` の共有URLを入力します。正常なら�
 
 4はCSS内の `url()`、5はHTMLの相対画像、右側全体の装飾は外部CSSとCSS `@import` のテストです。
 
-Mermaid は、同じ `fixtures` フォルダにある `mermaid-sample.md` を単独ファイルとしてDriveへアップロードして確認できます。
+Mermaid は `mermaid-sample.md`、TeX数式は `math-sample.md` を単独ファイルとしてDriveへアップロードして確認できます。
+
+`math-sample.md` では、インライン数式、番号付き数式、複数行の `aligned`、`cases`、引用内の `array`、コード内の数式記号を確認します。

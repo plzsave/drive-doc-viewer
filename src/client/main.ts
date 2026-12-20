@@ -3,6 +3,13 @@ declare const marked: any;
 declare const DOMPurify: any;
 declare const hljs: any;
 
+interface MathJaxApi {
+  startup?: { promise?: Promise<void> };
+  texReset?: (start?: number) => void;
+  typesetClear?: (elements?: Array<string | HTMLElement>) => void;
+  typesetPromise?: (elements?: Array<string | HTMLElement>) => Promise<void>;
+}
+
 interface InitialRequest {
   id: string;
   resourceKey: string;
@@ -37,6 +44,8 @@ interface PackageFileResult {
 
 interface Window {
   __INITIAL_REQUEST__?: InitialRequest;
+  __MATHJAX_LOAD_STATE__?: "loading" | "loaded" | "error";
+  MathJax?: MathJaxApi;
   mermaid?: any;
 }
 
@@ -65,6 +74,53 @@ const closeViewerButton = byId<HTMLButtonElement>("close-viewer");
 
 let currentDocument: OpenedDocument | null = null;
 let activeHtmlPreview: HTMLIFrameElement | null = null;
+let mathJaxReadyPromise: Promise<MathJaxApi> | null = null;
+
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+marked.use({
+  extensions: [
+    {
+      name: "texBlock",
+      level: "block",
+      start(source: string): number | undefined {
+        const index = source.indexOf("$$");
+        return index >= 0 ? index : undefined;
+      },
+      tokenizer(source: string): { type: string; raw: string; text: string } | undefined {
+        const multiline = /^\$\$[ \t]*\n([\s\S]*?)\n\$\$[ \t]*(?:\n|$)/.exec(source);
+        const singleLine = /^\$\$([^\n]+?)\$\$[ \t]*(?:\n|$)/.exec(source);
+        const match = multiline || singleLine;
+        if (!match) return undefined;
+        return { type: "texBlock", raw: match[0], text: match[1].trim() };
+      },
+      renderer(token: { text: string }): string {
+        return `<div class="math-display">\\[${escapeHtmlText(token.text)}\\]</div>\n`;
+      },
+    },
+    {
+      name: "texInline",
+      level: "inline",
+      start(source: string): number | undefined {
+        const index = source.indexOf("$");
+        return index >= 0 ? index : undefined;
+      },
+      tokenizer(source: string): { type: string; raw: string; text: string } | undefined {
+        const match = /^\$(?!\$)(?!\s)((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\$)/.exec(source);
+        if (!match) return undefined;
+        return { type: "texInline", raw: match[0], text: match[1] };
+      },
+      renderer(token: { text: string }): string {
+        return `<span class="math-inline">\\(${escapeHtmlText(token.text)}\\)</span>`;
+      },
+    },
+  ],
+});
 
 function byId<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -96,6 +152,69 @@ function setBusy(busy: boolean): void {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function replaceViewerContent(...nodes: Node[]): void {
+  window.MathJax?.typesetClear?.([viewerBody]);
+  viewerBody.replaceChildren(...nodes);
+}
+
+function ensureMathJax(): Promise<MathJaxApi> {
+  if (mathJaxReadyPromise) return mathJaxReadyPromise;
+
+  mathJaxReadyPromise = new Promise<MathJaxApi>((resolve, reject) => {
+    const cleanup = (): void => {
+      window.clearTimeout(timer);
+      window.removeEventListener("mathjax-ready", finish);
+      window.removeEventListener("mathjax-error", fail);
+    };
+    const fail = (): void => {
+      cleanup();
+      reject(new Error("MathJaxを読み込めませんでした。"));
+    };
+    const finish = (): void => {
+      const api = window.MathJax;
+      const ready = api?.startup?.promise || Promise.resolve();
+      void ready.then(() => {
+        if (!api?.typesetPromise) {
+          fail();
+          return;
+        }
+        cleanup();
+        resolve(api);
+      }, fail);
+    };
+    const timer = window.setTimeout(fail, 15000);
+
+    if (window.__MATHJAX_LOAD_STATE__ === "error") {
+      fail();
+    } else if (window.__MATHJAX_LOAD_STATE__ === "loaded" || window.MathJax?.typesetPromise) {
+      finish();
+    } else {
+      window.addEventListener("mathjax-ready", finish, { once: true });
+      window.addEventListener("mathjax-error", fail, { once: true });
+    }
+  });
+
+  return mathJaxReadyPromise;
+}
+
+async function renderMathBlocks(container: HTMLElement): Promise<boolean> {
+  const math = [...container.querySelectorAll<HTMLElement>(".math-inline, .math-display")];
+  if (!math.length) return true;
+
+  try {
+    const api = await ensureMathJax();
+    api.texReset?.();
+    await api.typesetPromise?.(math);
+    return true;
+  } catch (error) {
+    for (const element of math) {
+      element.classList.add("math-error");
+      element.title = errorMessage(error);
+    }
+    return false;
+  }
 }
 
 function schedulePreviewResize(): void {
@@ -229,7 +348,7 @@ closeViewerButton.addEventListener("click", () => {
   currentDocument = null;
   activeHtmlPreview = null;
   viewer.classList.remove("visible");
-  viewerBody.replaceChildren();
+  replaceViewerContent();
   showMessage();
   setOpenPanel(true, true);
 });
@@ -263,7 +382,7 @@ async function openDocument(request: { input?: string; id?: string; resourceKey?
     fileDetail.textContent = `最終更新 ${new Date(opened.lastUpdated).toLocaleString("ja-JP")}`;
     typeBadge.textContent = opened.kind === "markdown" ? "MARKDOWN" : "HTML";
     viewer.classList.add("visible");
-    viewerBody.replaceChildren();
+    replaceViewerContent();
     activeHtmlPreview = null;
 
     if (opened.kind === "markdown") {
@@ -672,7 +791,7 @@ async function renderHtmlDocument(opened: OpenedDocument): Promise<void> {
   preview.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
   preview.setAttribute("referrerpolicy", "no-referrer");
   preview.srcdoc = transformHtml(opened.entryPath, opened.content, files);
-  viewerBody.replaceChildren(preview);
+  replaceViewerContent(preview);
   activeHtmlPreview = preview;
   schedulePreviewResize();
   if (warnings.length) {
@@ -726,11 +845,23 @@ async function renderMarkdown(opened: OpenedDocument): Promise<void> {
     code.parentElement?.replaceWith(diagram);
   });
   container.querySelectorAll("pre code").forEach((block) => hljs.highlightElement(block));
-  viewerBody.replaceChildren(container);
-  if (container.querySelector(".mermaid")) showMessage("Mermaidを描画しています…", "loading");
-  const mermaidOk = await renderMermaidBlocks(container);
-  if (mermaidOk) showMessage();
-  else showMessage("一部のMermaid図を描画できませんでした。図中のエラーを確認してください。", "warning");
+  replaceViewerContent(container);
+  const hasMermaid = Boolean(container.querySelector(".mermaid"));
+  const hasMath = Boolean(container.querySelector(".math-inline, .math-display"));
+  if (hasMermaid || hasMath) {
+    const targets = [hasMermaid ? "Mermaid" : "", hasMath ? "数式" : ""].filter(Boolean).join("と");
+    showMessage(`${targets}を描画しています…`, "loading");
+  }
+  const [mermaidOk, mathOk] = await Promise.all([
+    renderMermaidBlocks(container),
+    renderMathBlocks(container),
+  ]);
+  if (mermaidOk && mathOk) {
+    showMessage();
+  } else {
+    const failures = [!mermaidOk ? "Mermaid図" : "", !mathOk ? "数式" : ""].filter(Boolean).join("と");
+    showMessage(`一部の${failures}を描画できませんでした。文書内のエラーを確認してください。`, "warning");
+  }
 }
 
 syncThemeControls(darkModeEnabled());

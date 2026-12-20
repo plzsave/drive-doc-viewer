@@ -7,7 +7,7 @@ Google Drive 上の Markdown / HTML ファイルを、URLを貼るだけで読�
 ## 主な機能
 
 - Google Drive の共有URL、またはファイルIDから `.md` / `.markdown` / `.html` / `.htm` を表示
-- Markdown の GFM 表示、コードハイライト、Mermaid図、HTMLサニタイズ
+- Markdown の GFM 表示、コードハイライト、Mermaid図、MathJaxによるTeX数式、HTMLサニタイズ
 - Markdown と同じフォルダにある相対パス画像を表示
 - HTML の相対パス CSS・画像・フォントを表示
 - `iframe src="children/child.html"` を再帰的に `srcdoc` へ変換して表示
@@ -79,7 +79,7 @@ bun run push
 - 同一フォルダ内に同名のファイルまたはフォルダが複数ある場合、その相対参照は解決しない
 - Google Docs形式そのものは対象外。Driveに保存された通常ファイルとしての Markdown / HTML が対象
 
-動作確認用として、`fixtures/iframe-sample/` と `fixtures/mermaid-sample.md` を収録しています。
+動作確認用として、`fixtures/iframe-sample/`、`fixtures/mermaid-sample.md`、`fixtures/math-sample.md` を収録しています。
 
 ## Google Drive「アプリで開く」への発展
 
